@@ -7,9 +7,11 @@ name: collect
 # 최근 100건을 놓치지 않으려면 간격이 짧아야 한다.
 #
 # GitHub는 정기 실행을 대부분 건너뛴다 (실측: 15분마다 요청해도 6~8시간에 1번).
-# 그래서 실행 하나를 무료 한도(6시간) 가까이 길게 돌리고, 15분마다 요청해서
-# 실행 중에 들어온 요청 하나를 대기시켜 두었다가 앞 실행이 끝나면 이어받게 한다.
+# 그래서 실행이 성공하면 마지막에 다음 실행을 직접 호출해서 끊김 없이 이어 간다.
+# 15분 간격 정기 실행은 연쇄가 끊겼을 때 다시 잇는 예비용이다.
 # (대기열에 밀려난 요청은 cancelled로 남는데, 정상이다)
+#
+# 수집 기간은 LAST_DAY(KST)까지다. 그 뒤로는 실행돼도 바로 끝나고 다음 실행을 호출하지 않는다.
 on:
   schedule:
     - cron: "7,22,37,52 * * * *"
@@ -17,6 +19,10 @@ on:
 
 permissions:
   contents: write
+  actions: write   # 다음 실행 호출(gh workflow run)에 필요
+
+env:
+  LAST_DAY: "20261205"
 
 # 실행이 겹치면 앞 실행이 끝날 때까지 기다린다 (같은 파일에 동시에 쓰지 않도록)
 concurrency:
@@ -28,19 +34,33 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 355
     steps:
+      - name: Check collection period
+        id: period
+        run: |
+          today=$(TZ=Asia/Seoul date +%Y%m%d)
+          if [ "$today" -le "$LAST_DAY" ]; then
+            echo "active=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "수집 기간($LAST_DAY까지)이 끝나서 실행하지 않습니다"
+          fi
+
       - uses: actions/checkout@v4
+        if: steps.period.outputs.active == 'true'
 
       - uses: actions/setup-python@v5
+        if: steps.period.outputs.active == 'true'
         with:
           python-version: "3.12"
 
       - name: Configure git
+        if: steps.period.outputs.active == 'true'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
       # 한 시간 묶음이 끝날 때마다 커밋해서, 중간에 실패해도 그때까지 모은 데이터는 남긴다
       - name: Collect
+        if: steps.period.outputs.active == 'true'
         env:
           NEOPLE_API_KEY: ${{ secrets.NEOPLE_API_KEY }}
         run: |
@@ -52,5 +72,13 @@ jobs:
           done
 
       - name: Commit remaining data
-        if: always()
+        if: always() && steps.period.outputs.active == 'true'
         run: bash .github/commit_data.sh
+
+      # 성공했을 때만 다음 실행을 호출한다. 실패가 반복되며 무한히 이어지는 걸 막기 위해서다.
+      # (GITHUB_TOKEN으로 만든 이벤트는 보통 새 실행을 만들지 않지만 workflow_dispatch는 예외)
+      - name: Start next run
+        if: success() && steps.period.outputs.active == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run collect.yml --ref main
