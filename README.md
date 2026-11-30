@@ -4,7 +4,7 @@
 
 ## 수집 방식
 
-- GitHub Actions가 매시 정각에 시작해 3분 간격으로 수집합니다 (`.github/workflows/collect.yml`).
+- GitHub Actions가 3분 간격으로 수집합니다. 실행 한 번이 약 5시간 동안 돌며 1시간마다 커밋합니다 (`.github/workflows/collect.yml`).
 - 대상 아이템 15종: `items.csv`
 - 시세 API는 최근 거래 100건만 주기 때문에, 짧은 간격으로 받아 새 거래만 쌓습니다.
 
